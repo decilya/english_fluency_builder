@@ -16,7 +16,7 @@
 2) **Практика:** 30% восприятие / 70% активное воспроизведение. Цель: автоматизация.
 3) **Перенос:** 100% активное воспроизведение в новом контексте. Цель: проверка реального владения.
 
-Алгоритм интервального повторения (SRS) решает, **когда** повторить фразу. **Какое** задание дать, решает этап: он сдвигается на один шаг после успешного первого ответа на плановом повторении.
+Алгоритм интервального повторения (SRS) решает, **когда** повторить фразу. **Какое** задание дать, решает этап: он сдвигается на один шаг после каждого успешно выполненного задания. За одну сессию фраза может дойти до Воспроизведения, расписание от этого не меняется. Перенос дается не раньше следующего планового повторения: иначе фразу можно было бы «выучить» за один день, пока она свежа в памяти.
 
 ### Типы учебных задач
 Вместо абстрактных "карточек" используется прогрессия из четырех типов задач с нарастающей сложностью:
@@ -52,6 +52,7 @@
 
 enum class Register { FORMAL, INFORMAL, NEUTRAL }
 enum class FrequencyBand { TOP_100, TOP_500, TOP_1000, RARE }
+enum class ContextPurpose { LEARNING, TRANSFER }
 
 data class LinguisticUnit(
     val id: UnitId,
@@ -63,11 +64,29 @@ data class LinguisticUnit(
 data class UsageContext(
     val id: ContextId,
     val unitId: UnitId,
+    val purpose: ContextPurpose,
     val scenarioDescription: String,
     val exampleUtterance: PhraseCanonical,
     val sourceReference: String // например, "Friends S01E03" или "COCA"
 )
+
+class PhraseContexts(private val contexts: List<UsageContext>) {
+    init {
+        require(contexts.count { it.purpose == ContextPurpose.LEARNING } >= MIN_LEARNING) {
+            "Нужно минимум $MIN_LEARNING учебных контекста"
+        }
+        require(contexts.any { it.purpose == ContextPurpose.TRANSFER }) { "Нужен контекст для Переноса" }
+    }
+
+    // Сначала неиспользованный контекст, затем использованный раньше остальных
+    fun next(purpose: ContextPurpose, used: List<ContextId>): UsageContext =
+        contexts.filter { it.purpose == purpose }.minBy { used.lastIndexOf(it.id) }
+
+    private companion object { const val MIN_LEARNING = 3 }
+}
 ```
+
+Контексты с пометкой `TRANSFER` показываются только в задании «Перенос», поэтому при первом Переносе сценарий для пользователя действительно новый.
 
 ### 3.2. Педагогический модуль
 Отвечает за процесс обучения и прогресс пользователя.
@@ -114,39 +133,45 @@ sealed interface LearningStage {
 class PhraseProgress private constructor(
     val unitId: UnitId,
     val stage: LearningStage,
+    val startedAt: Instant?, // null — фразу еще не начали
     val memory: MemoryState? // null — фразу еще ни разу не повторяли
 ) {
     init {
         require(memory != null || stage == LearningStage.Introduction) {
             "Фраза без повторений может быть только на этапе введения"
         }
+        require((startedAt == null) == (memory == null)) { "У начатой фразы должны быть и дата начала, и память" }
     }
 
-    fun afterRatedAnswer(
+    fun afterAnswer(
         task: LearningTask.Exercise,
-        rating: ReviewRating,
+        verdict: AnswerVerdict,
+        isFirstInSession: Boolean,
         now: ZonedDateTime,
         scheduler: FsrsScheduler
     ): PhraseProgress {
         require(task.unitId == unitId && task.type == stage.taskType) { "Задание не соответствует фразе или ее этапу" }
-        val nextStage = when (rating) {
-            ReviewRating.GOOD -> stage.afterSuccess(task.contextId, now.toInstant())
-            ReviewRating.AGAIN -> stage
+        val nextStage = when (verdict) {
+            is AnswerVerdict.Accepted -> stage.afterSuccess(task.contextId, now.toInstant())
+            AnswerVerdict.Rejected, AnswerVerdict.Forgotten, AnswerVerdict.NotAssessed -> stage
         }
-        return PhraseProgress(unitId, nextStage, scheduler.schedule(memory, rating, now))
+        val rating = if (isFirstInSession) verdict.toRating() else null
+        val nextMemory = if (rating == null) memory else scheduler.schedule(memory, rating, now)
+        val nextStartedAt = startedAt ?: nextMemory?.lastReviewAt
+        return PhraseProgress(unitId, nextStage, nextStartedAt, nextMemory)
     }
 
     companion object {
-        fun notStarted(unitId: UnitId) = PhraseProgress(unitId, LearningStage.Introduction, memory = null)
+        fun notStarted(unitId: UnitId) = PhraseProgress(unitId, LearningStage.Introduction, startedAt = null, memory = null)
 
         // Для загрузки из хранилища
-        fun restore(unitId: UnitId, stage: LearningStage, memory: MemoryState?) =
-            PhraseProgress(unitId, stage, memory)
+        fun restore(unitId: UnitId, stage: LearningStage, startedAt: Instant?, memory: MemoryState?) =
+            PhraseProgress(unitId, stage, startedAt, memory)
     }
 }
 ```
 
-В базе «выучено» не хранится отдельным флагом: этап `Learned` восстанавливается только вместе с данными о пройденном Переносе. Ошибка этап не понижает, ее учитывает расписание.
+В базе «выучено» не хранится отдельным флагом: этап `Learned` восстанавливается только вместе с данными о пройденном Переносе. Ошибка этап не понижает, в том числе у выученной фразы: ее учитывает расписание.
 
 #### Планировщик FSRS-6
 Чистая функция в домене: без интерфейса, часов и ввода-вывода.
@@ -220,33 +245,39 @@ sealed interface AnswerVerdict {
 
 #### Сессия
 ```kotlin
-data class PlannedRepetition(val unitId: UnitId, val usedContexts: Set<ContextId> = emptySet())
+data class PlannedRepetition(val unitId: UnitId, val usedContexts: List<ContextId> = emptyList())
 
 class LearningSession(
     val queue: List<PlannedRepetition>,
     private val ratedUnits: Set<UnitId> = emptySet()
 ) {
-    // null — расписание не меняется
-    fun ratingFor(unitId: UnitId, verdict: AnswerVerdict): ReviewRating? =
-        if (unitId in ratedUnits) null else verdict.toRating()
+    fun isFirstAnswer(unitId: UnitId): Boolean = unitId !in ratedUnits
 
     fun afterAnswer(task: LearningTask.Exercise, verdict: AnswerVerdict): LearningSession = when (verdict) {
-        is AnswerVerdict.Accepted ->
-            LearningSession(queue.drop(1), ratedUnits + task.unitId)
-        AnswerVerdict.Rejected, AnswerVerdict.Forgotten -> {
-            val current = queue.first()
-            val retry = current.copy(usedContexts = current.usedContexts + task.contextId)
-            LearningSession(queue.drop(1) + retry, ratedUnits + task.unitId)
+        is AnswerVerdict.Accepted -> when (task.type) {
+            TaskType.RECOGNITION, TaskType.RECONSTRUCTION -> returnToQueue(task)
+            // Перенос дается не раньше следующего планового повторения
+            TaskType.PRODUCTION, TaskType.TRANSFER ->
+                LearningSession(queue.drop(1), ratedUnits + task.unitId)
         }
+        AnswerVerdict.Rejected, AnswerVerdict.Forgotten -> returnToQueue(task)
         AnswerVerdict.NotAssessed -> this
+    }
+
+    private fun returnToQueue(task: LearningTask.Exercise): LearningSession {
+        val current = queue.first()
+        val next = current.copy(usedContexts = current.usedContexts + task.contextId)
+        return LearningSession(queue.drop(1) + next, ratedUnits + task.unitId)
     }
 }
 ```
 
-1) **Одна оценка на фразу за сессию** — по первому ответу, который удалось оценить. Повторы внутри сессии не меняют ни расписание, ни этап.
-2) **«Не расслышал»** не меняет ничего: пользователь слушает и отвечает на то же задание.
-3) **Ошибка или «не помню»** при первом ответе меняет и расписание (`AGAIN`), и контекст: фраза возвращается в конец очереди с другим контекстом. Когда неиспользованные контексты кончились, они идут по кругу.
-4) **Источник повторений один:** репозиторий отдает фразы со сроком `dueAt <= now`. Состав и порядок сессии, в том числе число новых фраз, определяет доменный `SessionComposer`.
+1) **Одна оценка на фразу за сессию** — по первому ответу, который удалось оценить. Остальные ответы расписание не меняют.
+2) **Этапы внутри сессии:** после успешного задания фраза возвращается в конец очереди с заданием следующего этапа и другим контекстом. После успешного Воспроизведения или Переноса она уходит из сессии. Если сессию прервать, достигнутый этап сохраняется, а фраза продолжит с него на следующем плановом повторении.
+3) **«Не расслышал»** не меняет ничего: пользователь слушает и отвечает на то же задание.
+4) **Ошибка или «не помню»** при первом ответе меняет и расписание (`AGAIN`), и контекст: фраза возвращается в конец очереди с тем же типом задания, но с другим контекстом. При следующих ответах меняется только контекст. Когда неиспользованные контексты того же назначения кончились, они идут по кругу. Если контекст для Переноса один, повтор после ошибки идет в нем же.
+5) **Источник повторений один:** репозиторий отдает фразы со сроком `dueAt <= now`. Состав и порядок сессии определяет доменный `SessionComposer`.
+6) **Новые фразы:** не больше 5 в день на все сессии. `SessionComposer` вычитает из лимита фразы, уже начатые сегодня.
 
 ---
 
@@ -269,6 +300,7 @@ sealed interface LearningTask {
 interface PhraseProgressRepository {
     suspend fun findDue(now: Instant): List<PhraseProgress>  // dueAt <= now
     suspend fun findNotStarted(): List<PhraseProgress>       // новые фразы, срока у них нет
+    suspend fun countStartedSince(dayStart: Instant): Int    // startedAt >= dayStart
     suspend fun get(unitId: UnitId): PhraseProgress
     suspend fun save(progress: PhraseProgress)
 }
@@ -279,9 +311,12 @@ class StartSessionUseCase @Inject constructor(
     private val clock: Clock
 ) {
     suspend operator fun invoke(sessionType: SessionType): Result<LearningSession> {
-        val due = progressRepository.findDue(clock.instant())
+        val now = ZonedDateTime.now(clock)
+        val dayStart = now.toLocalDate().atStartOfDay(now.zone).toInstant()
+        val due = progressRepository.findDue(now.toInstant())
         val notStarted = progressRepository.findNotStarted()
-        return Result.success(sessionComposer.compose(sessionType, due, notStarted))
+        val startedToday = progressRepository.countStartedSince(dayStart)
+        return Result.success(sessionComposer.compose(sessionType, due, notStarted, startedToday))
     }
 }
 
@@ -316,16 +351,13 @@ class ProcessUserResponseUseCase @Inject constructor(
         // 1. Проверка ответа по правилам домена
         val verdict = answerChecker.check(response, task.expected)
 
-        // 2. Расписание и этап меняет только первый оцененный ответ за сессию
-        val rating = session.ratingFor(task.unitId, verdict)
-        if (rating != null) {
-            val progress = progressRepository.get(task.unitId)
-            progressRepository.save(
-                progress.afterRatedAnswer(task, rating, ZonedDateTime.now(clock), scheduler)
-            )
-        }
+        // 2. Этап меняет любой успешный ответ, расписание — только первый за сессию
+        val isFirst = session.isFirstAnswer(task.unitId)
+        val now = ZonedDateTime.now(clock)
+        val progress = progressRepository.get(task.unitId)
+        progressRepository.save(progress.afterAnswer(task, verdict, isFirst, now, scheduler))
 
-        // 3. Очередь сессии: при ошибке фраза вернется с другим контекстом
+        // 3. Очередь сессии: фраза вернется со следующим этапом или, при ошибке, с другим контекстом
         return Result.success(ProcessingResult(verdict, session.afterAnswer(task, verdict)))
     }
 }
@@ -367,7 +399,7 @@ data class RawTranscript(
 2) **Структура карточки (обязательные поля):**
    1) Целевая фраза (`canonical`).
    2) Частотность и регистр использования.
-   3) Минимум 3 разных `UsageContext` для одной фразы (для вариативности при ошибках).
+   3) Минимум 4 разных `UsageContext` для одной фразы: не меньше 3 учебных (для вариативности) и не меньше 1 только для Переноса.
    4) Ссылка на источник контекста.
 3) **Запрещено:** Изолированные слова без контекста, устаревшие идиомы, грамматические правила в виде текста, фразы с единственным примером использования.
 
