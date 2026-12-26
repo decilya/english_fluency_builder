@@ -1,4 +1,4 @@
-# Техническое задание и архитектурный манифест v2.0
+# Техническое задание и архитектурный манифест v2.1
 **Проект:** English Fluency Builder (Android pet project)
 **Стек:** Kotlin, Android SDK, Jetpack Compose, Room, Hilt, Coroutines/Flow, FSRS-6
 
@@ -16,7 +16,7 @@
 2) **Практика:** 30% восприятие / 70% активное воспроизведение. Цель: автоматизация.
 3) **Перенос:** 100% активное воспроизведение в новом контексте. Цель: проверка реального владения.
 
-Алгоритм интервального повторения (SRS) управляет переходом фразы между этими этапами.
+Алгоритм интервального повторения (SRS) решает, **когда** повторить фразу. **Какое** задание дать, решает этап: он сдвигается на один шаг после успешного первого ответа на плановом повторении.
 
 ### Типы учебных задач
 Вместо абстрактных "карточек" используется прогрессия из четырех типов задач с нарастающей сложностью:
@@ -25,7 +25,7 @@
 3) **Воспроизведение:** Самостоятельное произнесение или ввод фразы в заданном контексте. (Высокая нагрузка, автоматизация).
 4) **Перенос:** Использование фразы в новом, непредвиденном сценарии. (Критерий полного усвоения).
 
-Фраза считается выученной только после успешного прохождения задачи типа "Перенос".
+Фраза считается выученной только после успешного прохождения задачи типа "Перенос". Это правило защищает доменная модель (раздел 3.2).
 
 ---
 
@@ -36,7 +36,7 @@
 1) **TDD в домене:** Тесты пишутся до кода для бизнес-логики. Это компас: если тест написать сложно, архитектура переусложнена.
 2) **Чистая архитектура:** Строгое разделение слоев. Domain-слой не знает об Android, Room или Hilt.
 3) **Модульность вместо раздутого DDD:** Вместо тяжелых "ограниченных контекстов" (Bounded Contexts) используются два четких логических модуля в домене: Лингвистический и Педагогический. Это предотвращает смешивание данных о языке и данных о прогрессе пользователя.
-4) **Интерфейсы (порты) минимальны:** Инфраструктура (TTS, STT, FSRS) подключается через узкие интерфейсы, что позволяет легко писать фейки для тестов.
+4) **Интерфейсы (порты) минимальны:** Инфраструктура (TTS, STT, хранилище) подключается через узкие интерфейсы, что позволяет легко писать фейки для тестов. Чистым функциям (FSRS, проверка ответа) интерфейс не нужен.
 
 ---
 
@@ -47,6 +47,7 @@
 
 ```kotlin
 @JvmInline value class PhraseCanonical(val value: String)
+@JvmInline value class UnitId(val value: UUID)
 @JvmInline value class ContextId(val value: UUID)
 
 enum class Register { FORMAL, INFORMAL, NEUTRAL }
@@ -61,6 +62,7 @@ data class LinguisticUnit(
 
 data class UsageContext(
     val id: ContextId,
+    val unitId: UnitId,
     val scenarioDescription: String,
     val exampleUtterance: PhraseCanonical,
     val sourceReference: String // например, "Friends S01E03" или "COCA"
@@ -70,93 +72,261 @@ data class UsageContext(
 ### 3.2. Педагогический модуль
 Отвечает за процесс обучения и прогресс пользователя.
 
+**Один навык на фразу.** В MVP расписание ведется по `UnitId`: узнавание и произнесение не повторяются отдельно. Если позже понадобится разделить навыки, ключом расписания станет пара «фраза + навык».
+
+#### Этап обучения и память
+Этап (`LearningStage`) отвечает на вопрос «какое задание дать», память (`MemoryState`) — «когда повторить». Они хранятся раздельно, а меняет их вместе агрегат `PhraseProgress`.
+
 ```kotlin
 enum class TaskType { RECOGNITION, RECONSTRUCTION, PRODUCTION, TRANSFER }
-enum class ProficiencyLevel { NONE, PASSIVE, CONTROLLED, AUTOMATIC }
+enum class PracticeTask { RECONSTRUCTION, PRODUCTION }
+
+// Факт успешного Переноса. Без него нельзя создать этап Learned
+data class PassedTransfer(val contextId: ContextId, val passedAt: Instant)
+
+sealed interface LearningStage {
+    data object Introduction : LearningStage                      // Распознавание
+    data class Practice(val task: PracticeTask) : LearningStage   // Сборка, затем Воспроизведение
+    data object Transfer : LearningStage                          // Перенос
+    data class Learned(val transfer: PassedTransfer) : LearningStage
+
+    val taskType: TaskType
+        get() = when (this) {
+            Introduction -> TaskType.RECOGNITION
+            is Practice -> when (task) {
+                PracticeTask.RECONSTRUCTION -> TaskType.RECONSTRUCTION
+                PracticeTask.PRODUCTION -> TaskType.PRODUCTION
+            }
+            Transfer, is Learned -> TaskType.TRANSFER
+        }
+
+    fun afterSuccess(contextId: ContextId, at: Instant): LearningStage = when (this) {
+        Introduction -> Practice(PracticeTask.RECONSTRUCTION)
+        is Practice -> when (task) {
+            PracticeTask.RECONSTRUCTION -> Practice(PracticeTask.PRODUCTION)
+            PracticeTask.PRODUCTION -> Transfer
+        }
+        Transfer -> Learned(PassedTransfer(contextId, at))
+        is Learned -> this
+    }
+}
+
+class PhraseProgress private constructor(
+    val unitId: UnitId,
+    val stage: LearningStage,
+    val memory: MemoryState? // null — фразу еще ни разу не повторяли
+) {
+    init {
+        require(memory != null || stage == LearningStage.Introduction) {
+            "Фраза без повторений может быть только на этапе введения"
+        }
+    }
+
+    fun afterRatedAnswer(
+        task: LearningTask.Exercise,
+        rating: ReviewRating,
+        now: ZonedDateTime,
+        scheduler: FsrsScheduler
+    ): PhraseProgress {
+        require(task.unitId == unitId && task.type == stage.taskType) { "Задание не соответствует фразе или ее этапу" }
+        val nextStage = when (rating) {
+            ReviewRating.GOOD -> stage.afterSuccess(task.contextId, now.toInstant())
+            ReviewRating.AGAIN -> stage
+        }
+        return PhraseProgress(unitId, nextStage, scheduler.schedule(memory, rating, now))
+    }
+
+    companion object {
+        fun notStarted(unitId: UnitId) = PhraseProgress(unitId, LearningStage.Introduction, memory = null)
+
+        // Для загрузки из хранилища
+        fun restore(unitId: UnitId, stage: LearningStage, memory: MemoryState?) =
+            PhraseProgress(unitId, stage, memory)
+    }
+}
+```
+
+В базе «выучено» не хранится отдельным флагом: этап `Learned` восстанавливается только вместе с данными о пройденном Переносе. Ошибка этап не понижает, ее учитывает расписание.
+
+#### Планировщик FSRS-6
+Чистая функция в домене: без интерфейса, часов и ввода-вывода.
+
+```kotlin
+@JvmInline value class Stability(val days: Double) {
+    init { require(days.isFinite() && days > 0.0) { "Стабильность должна быть больше 0" } }
+}
+
+@JvmInline value class Difficulty(val value: Double) {
+    init { require(value in 1.0..10.0) { "Сложность должна быть от 1 до 10" } }
+}
+
+data class MemoryState(
+    val stability: Stability,
+    val difficulty: Difficulty,
+    val lastReviewAt: Instant,
+    val dueAt: Instant
+)
+
+enum class ReviewRating { AGAIN, GOOD }
+
+// Сигнатура FsrsScheduler:
+// fun schedule(state: MemoryState?, rating: ReviewRating, now: ZonedDateTime): MemoryState
+```
+
+1) **Оценки:** верный ответ — `GOOD`, неверный ответ или явное «не помню» — `AGAIN`. `HARD` и `EASY` в MVP не используются: опечатка или неточность распознавания не говорит о том, насколько трудно было вспомнить.
+2) **«Сегодня»** считается по часовому поясу устройства, поэтому `now` передается вместе с поясом. Интервал — целое число календарных дней, не меньше одного. `dueAt` — начало дня, на который выпал срок: фраза, повторенная вечером, доступна в нужный день уже с утра.
+3) **Прошедшее время** между повторениями — разница календарных дней, не меньше одного, даже если пользователь сменил часовой пояс.
+4) **Реализация своя,** по формулам эталонной `py-fsrs` (MIT) со стандартными параметрами. Корректность подтверждают тесты на эталонных значениях, полученных из `py-fsrs`. Подбор параметров под пользователя в MVP не входит.
+
+#### Проверка ответа
+Распознаватель речи часто сам исправляет ошибки, поэтому по его тексту нельзя судить о произношении. Приложение проверяет, **что** сказано, а не **как**.
+
+```kotlin
+@JvmInline value class AnswerText(val value: String)
+
+sealed interface UserResponse {
+    data class Chosen(val phrase: PhraseCanonical) : UserResponse
+    data class Assembled(val phrase: PhraseCanonical) : UserResponse
+    data class Typed(val text: AnswerText) : UserResponse
+    data class Spoken(val transcript: RawTranscript) : UserResponse
+    data object Forgotten : UserResponse       // «Не помню»
+    data object ReplayRequested : UserResponse // «Не расслышал»
+}
+
+enum class MatchQuality { EXACT, CLOSE } // только для подсказки пользователю
+
+sealed interface AnswerVerdict {
+    data class Accepted(val match: MatchQuality) : AnswerVerdict
+    data object Rejected : AnswerVerdict
+    data object Forgotten : AnswerVerdict
+    data object NotAssessed : AnswerVerdict // оценки нет, задание повторяется
+
+    fun toRating(): ReviewRating? = when (this) {
+        is Accepted -> ReviewRating.GOOD
+        Rejected, Forgotten -> ReviewRating.AGAIN
+        NotAssessed -> null
+    }
+}
 
 @JvmInline value class AcceptanceThreshold(val value: Float) {
     init { require(value in 0.0f..1.0f) { "Порог должен быть от 0 до 1" } }
 }
 
-data class PhraseProficiency(
-    val unitId: UnitId,
-    val level: ProficiencyLevel,
-    val lastReviewAt: Instant
-)
-
-// Интерфейс политики оценки: определяет, ЧТО считать правильным, а не КАК это считать
-interface PronunciationAssessmentPolicy {
-    fun assess(
-        spoken: RawTranscript,
-        expected: PhraseCanonical,
-        threshold: AcceptanceThreshold
-    ): AssessmentVerdict
-}
-
-data class AssessmentVerdict(
-    val isAccepted: Boolean,
-    val feedbackType: FeedbackType // PERFECT, CLOSE, RETRY, LISTEN_AGAIN
-)
+// Сигнатура AnswerChecker (пороги сходства и уверенности передаются в конструктор):
+// fun check(response: UserResponse, expected: PhraseCanonical): AnswerVerdict
 ```
 
-**Важное разделение:** `PronunciationAssessmentPolicy` живет в домене и задает правила (например, "допускается 1 ошибка в окончании"). Конкретный алгоритм (Левенштейн или ML-модель) живет в инфраструктуре и реализует этот интерфейс.
+`AnswerChecker` — обычный класс домена без интерфейса. Допуски (например, «разрешена 1 ошибка в окончании») и сравнение строк — чистый код. `NotAssessed` возвращается в двух случаях: пользователь попросил прослушать еще раз или распознаватель не уверен в результате.
+
+#### Сессия
+```kotlin
+data class PlannedRepetition(val unitId: UnitId, val usedContexts: Set<ContextId> = emptySet())
+
+class LearningSession(
+    val queue: List<PlannedRepetition>,
+    private val ratedUnits: Set<UnitId> = emptySet()
+) {
+    // null — расписание не меняется
+    fun ratingFor(unitId: UnitId, verdict: AnswerVerdict): ReviewRating? =
+        if (unitId in ratedUnits) null else verdict.toRating()
+
+    fun afterAnswer(task: LearningTask.Exercise, verdict: AnswerVerdict): LearningSession = when (verdict) {
+        is AnswerVerdict.Accepted ->
+            LearningSession(queue.drop(1), ratedUnits + task.unitId)
+        AnswerVerdict.Rejected, AnswerVerdict.Forgotten -> {
+            val current = queue.first()
+            val retry = current.copy(usedContexts = current.usedContexts + task.contextId)
+            LearningSession(queue.drop(1) + retry, ratedUnits + task.unitId)
+        }
+        AnswerVerdict.NotAssessed -> this
+    }
+}
+```
+
+1) **Одна оценка на фразу за сессию** — по первому ответу, который удалось оценить. Повторы внутри сессии не меняют ни расписание, ни этап.
+2) **«Не расслышал»** не меняет ничего: пользователь слушает и отвечает на то же задание.
+3) **Ошибка или «не помню»** при первом ответе меняет и расписание (`AGAIN`), и контекст: фраза возвращается в конец очереди с другим контекстом. Когда неиспользованные контексты кончились, они идут по кругу.
+4) **Источник повторений один:** репозиторий отдает фразы со сроком `dueAt <= now`. Состав и порядок сессии, в том числе число новых фраз, определяет доменный `SessionComposer`.
 
 ---
 
 ## 4. Слой приложения (Use Cases)
 
-Координирует работу двух модулей домена.
+Координирует работу двух модулей домена. Правила обучения остаются в домене, время берется только из `Clock`. Реализация `Clock` каждый раз читает текущий часовой пояс устройства, чтобы его смена не требовала перезапуска.
 
 ```kotlin
+sealed interface LearningTask {
+    data class Exercise(
+        val unitId: UnitId,
+        val contextId: ContextId,
+        val type: TaskType,
+        val expected: PhraseCanonical
+    ) : LearningTask
+
+    data object SessionComplete : LearningTask
+}
+
+interface PhraseProgressRepository {
+    suspend fun findDue(now: Instant): List<PhraseProgress>  // dueAt <= now
+    suspend fun findNotStarted(): List<PhraseProgress>       // новые фразы, срока у них нет
+    suspend fun get(unitId: UnitId): PhraseProgress
+    suspend fun save(progress: PhraseProgress)
+}
+
+class StartSessionUseCase @Inject constructor(
+    private val progressRepository: PhraseProgressRepository,
+    private val sessionComposer: SessionComposer,
+    private val clock: Clock
+) {
+    suspend operator fun invoke(sessionType: SessionType): Result<LearningSession> {
+        val due = progressRepository.findDue(clock.instant())
+        val notStarted = progressRepository.findNotStarted()
+        return Result.success(sessionComposer.compose(sessionType, due, notStarted))
+    }
+}
+
 class GetNextLearningTaskUseCase @Inject constructor(
     private val sequenceGenerator: ExerciseSequenceGenerator,
     private val linguisticRepository: LinguisticRepository,
-    private val proficiencyRepository: ProficiencyRepository,
-    private val fsrsScheduler: FsrsSchedulerPort
+    private val progressRepository: PhraseProgressRepository
 ) {
-    suspend operator fun invoke(sessionType: SessionType): Result<LearningTask> {
-        val dueUnits = proficiencyRepository.getDueForSession(sessionType)
-        if (dueUnits.isEmpty()) return Result.success(LearningTask.SessionComplete)
-
-        val unit = dueUnits.first()
-        val contexts = linguisticRepository.getContextsFor(unit.id)
-        val proficiency = proficiencyRepository.getProficiency(unit.id)
+    suspend operator fun invoke(session: LearningSession): Result<LearningTask> {
+        val planned = session.queue.firstOrNull()
+            ?: return Result.success(LearningTask.SessionComplete)
+        val progress = progressRepository.get(planned.unitId)
+        val contexts = linguisticRepository.getContextsFor(planned.unitId)
 
         return Result.success(
-            sequenceGenerator.nextTaskFor(proficiency, contexts)
+            sequenceGenerator.nextTaskFor(progress, contexts, planned.usedContexts)
         )
     }
 }
 
 class ProcessUserResponseUseCase @Inject constructor(
-    private val assessmentPolicy: PronunciationAssessmentPolicy,
-    private val proficiencyRepository: ProficiencyRepository,
-    private val fsrsScheduler: FsrsSchedulerPort,
-    private val contextVariationService: ContextVariationService
+    private val answerChecker: AnswerChecker,
+    private val progressRepository: PhraseProgressRepository,
+    private val scheduler: FsrsScheduler,
+    private val clock: Clock
 ) {
     suspend operator fun invoke(
-        taskId: TaskId,
+        session: LearningSession,
+        task: LearningTask.Exercise,
         response: UserResponse
     ): Result<ProcessingResult> {
-        // 1. Оценка ответа согласно доменной политике
-        val verdict = when (response) {
-            is SpokenResponse -> assessmentPolicy.assess(
-                response.transcript, response.expectedPhrase, response.threshold
+        // 1. Проверка ответа по правилам домена
+        val verdict = answerChecker.check(response, task.expected)
+
+        // 2. Расписание и этап меняет только первый оцененный ответ за сессию
+        val rating = session.ratingFor(task.unitId, verdict)
+        if (rating != null) {
+            val progress = progressRepository.get(task.unitId)
+            progressRepository.save(
+                progress.afterRatedAnswer(task, rating, ZonedDateTime.now(clock), scheduler)
             )
-            else -> /* логика для других типов ответов */
         }
 
-        // 2. Планирование следующего повторения (FSRS + вариация контекста при ошибке)
-        val schedulingDecision = if (!verdict.isAccepted && verdict.feedbackType == FeedbackType.LISTEN_AGAIN) {
-            contextVariationService.suggestAlternativeContext(taskId)
-        } else {
-            fsrsScheduler.schedule(taskId, verdict.toFsrsRating())
-        }
-
-        // 3. Сохранение прогресса
-        proficiencyRepository.updateAfterTask(taskId, verdict, schedulingDecision)
-
-        return Result.success(ProcessingResult(verdict, schedulingDecision))
+        // 3. Очередь сессии: при ошибке фраза вернется с другим контекстом
+        return Result.success(ProcessingResult(verdict, session.afterAnswer(task, verdict)))
     }
 }
 ```
@@ -165,7 +335,7 @@ class ProcessUserResponseUseCase @Inject constructor(
 
 ## 5. Инфраструктурный слой
 
-Адаптеры к внешним системам: TTS, STT, FSRS.
+Адаптеры к внешним системам: TTS и STT. Порты и их типы объявлены в домене. FSRS и сравнение строк — чистый код домена, порты им не нужны.
 
 ```kotlin
 // Порт для синтеза речи
@@ -179,13 +349,14 @@ interface SpeechRecognizer {
     suspend fun recognize(language: Language): Result<RawTranscript>
 }
 
-data class RawTranscript(val text: String, val confidence: Float)
-
-// Порт для FSRS планировщика
-interface FsrsSchedulerPort {
-    fun schedule(cardId: CardId, rating: FsrsRating): SchedulingDecision
-    fun getDueCards(now: Instant): List<CardId>
+@JvmInline value class RecognitionConfidence(val value: Float) {
+    init { require(value in 0.0f..1.0f) { "Уверенность должна быть от 0 до 1" } }
 }
+
+data class RawTranscript(
+    val text: AnswerText,
+    val confidence: RecognitionConfidence? // null — распознаватель не сообщил уверенность
+)
 ```
 
 ---
@@ -204,8 +375,8 @@ interface FsrsSchedulerPort {
 
 ## 7. Этапы разработки (Roadmap для соло-разработчика)
 
-1) **Фаза 0: Фундамент (Недели 1-2).** Настройка модулей Gradle, CI (lint, detekt, тесты), базовые value-классы, интеграция FSRS-6.
-2) **Фаза 1: Ядро домена (Недели 3-5).** Генератор последовательностей задач, политика оценки произношения, Use Cases. Покрытие домена тестами. Создание Fake-реализаций портов.
+1) **Фаза 0: Фундамент (Недели 1-2).** Настройка модулей Gradle, CI (lint, detekt, тесты), базовые value-классы, планировщик FSRS-6 с тестами на эталонных значениях.
+2) **Фаза 1: Ядро домена (Недели 3-5).** Генератор последовательностей задач, проверка ответа, Use Cases. Покрытие домена тестами. Создание Fake-реализаций портов.
 3) **Фаза 2: Данные и инфраструктура (Недели 6-8).** Схема Room, маппинг, адаптеры Android TTS/STT, загрузчик начальных данных из JSON с валидацией.
 4) **Фаза 3: Интерфейс MVP (Недели 9-12).** Навигация Compose, экраны для 4 типов задач, ежедневный поток занятий.
 5) **Фаза 4: Валидация (Недели 13-15).** Тестирование на реальных пользователях, настройка порогов распознавания речи, профилирование производительности.
