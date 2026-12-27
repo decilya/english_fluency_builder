@@ -272,6 +272,7 @@ class PhraseProgress private constructor(
             "Фраза без повторений может быть только на этапе введения"
         }
         require((startedAt == null) == (memory == null)) { "У начатой фразы должны быть и дата начала, и память" }
+        require(usedContexts.distinct().size == usedContexts.size) { "Контексты в истории повторяются" }
     }
 
     fun nextTask(isFirstInSession: Boolean): TaskType = when (stage) {
