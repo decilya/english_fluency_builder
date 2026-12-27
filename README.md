@@ -681,8 +681,15 @@ interface SpeechSynthesizer {
 
 // Порт для распознавания речи (возвращает сырой текст, не оценивает его)
 interface SpeechRecognizer {
-    suspend fun recognize(language: Language): Result<RawTranscript>
+    suspend fun recognize(language: Language): RecognitionResult
 }
+
+sealed interface RecognitionResult {
+    data class Heard(val transcript: RawTranscript) : RecognitionResult
+    data class Failed(val reason: RecognitionFailure) : RecognitionResult
+}
+
+enum class RecognitionFailure { NO_PERMISSION, NO_NETWORK, NOTHING_HEARD, LANGUAGE_UNAVAILABLE, RECOGNIZER_UNAVAILABLE }
 
 @JvmInline value class RecognitionConfidence(val value: Float) {
     init { require(value in 0.0f..1.0f) { "Уверенность должна быть от 0 до 1" } }
@@ -693,6 +700,16 @@ data class RawTranscript(
     val confidence: RecognitionConfidence? // null — распознаватель не сообщил уверенность
 )
 ```
+
+Неудачное распознавание — ожидаемый исход, а не ошибка в ответе: оценки нет, расписание не меняется, задание остается на экране. Ввести ответ текстом можно всегда.
+
+| Причина | Что случилось | Что видит пользователь |
+| :--- | :--- | :--- |
+| `NO_PERMISSION` | нет доступа к микрофону | «Нет доступа к микрофону», кнопка «Разрешить» и поле ввода |
+| `NO_NETWORK` | распознавателю нужен интернет, а его нет | «Для распознавания нужен интернет», поле ввода |
+| `NOTHING_HEARD` | тишина или неразборчивая речь | «Ничего не слышно», кнопка «Повторить» и поле ввода |
+| `LANGUAGE_UNAVAILABLE` | нет английского языка | «Телефон не распознает английский», поле ввода |
+| `RECOGNIZER_UNAVAILABLE` | распознавателя нет, он занят или сломан | «Распознавание сейчас недоступно», кнопка «Повторить» и поле ввода |
 
 ---
 
