@@ -478,11 +478,15 @@ class AnswerChecker(private val minConfidence: RecognitionConfidence) {
     fun next() = AttemptNumber(value + 1)
 }
 
-class LearningSession(
+class LearningSession private constructor(
     private val queue: List<UnitId>,
-    private val ratedUnits: Set<UnitId> = emptySet(),
-    val attempt: AttemptNumber = AttemptNumber(1)
+    private val ratedUnits: Set<UnitId>,
+    val attempt: AttemptNumber
 ) {
+    constructor(units: List<UnitId>) : this(units.toList(), emptySet(), AttemptNumber(1))
+
+    init { require(queue.distinct().size == queue.size) { "Фраза стоит в очереди дважды" } }
+
     val currentUnit: UnitId? // null — сессия закончена
         get() = queue.firstOrNull()
 
