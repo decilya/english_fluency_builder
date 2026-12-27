@@ -12,8 +12,10 @@ tasks.test {
 }
 
 dependencies {
+    implementation(libs.coroutines.core)
     testImplementation(platform(libs.junit5.bom))
     testImplementation(libs.junit5.jupiter)
     testImplementation(libs.kotlin.test)
+    testImplementation(libs.coroutines.test)
     testRuntimeOnly(libs.junit5.launcher)
 }

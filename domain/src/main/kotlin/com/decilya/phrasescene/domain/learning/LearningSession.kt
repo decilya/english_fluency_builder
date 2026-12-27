@@ -25,6 +25,10 @@ class LearningSession private constructor(
     /** Относится ли задание к текущей попытке. Повторное нажатие приходит с номером прошлой. */
     fun isCurrent(task: LearningTask.Exercise): Boolean = task.attempt == attempt && task.unitId == currentUnit
 
+    /** То же занятие, но с номерами попыток после [previous]: ответ из прошлого занятия не примут за текущий. */
+    fun startingAfter(previous: LearningSession): LearningSession =
+        LearningSession(queue, ratedUnits, previous.attempt.next())
+
     /** Занятие после ответа на текущее задание. */
     fun afterAnswer(task: LearningTask.Exercise, verdict: AnswerVerdict): LearningSession {
         require(isCurrent(task)) { "Ответ относится не к текущему заданию" }

@@ -495,6 +495,9 @@ class LearningSession private constructor(
     fun isCurrent(task: LearningTask.Exercise): Boolean =
         task.attempt == attempt && task.unitId == currentUnit
 
+    fun startingAfter(previous: LearningSession): LearningSession =
+        LearningSession(queue, ratedUnits, previous.attempt.next())
+
     fun afterAnswer(task: LearningTask.Exercise, verdict: AnswerVerdict): LearningSession {
         require(isCurrent(task)) { "Ответ относится не к текущему заданию" }
         val rest = queue.drop(1)
@@ -534,7 +537,7 @@ class SessionComposer {
 6) **Порядок:** сначала повторения, начиная с самых просроченных, затем новые фразы в том порядке, в котором их расположил автор.
 7) **Размер:** не больше 20 фраз в сессии. Заданий может быть больше: новая фраза проходит несколько этапов. Не вошедшие повторения остаются на следующую сессию, в том числе в тот же день. Число 20 — проектное решение, его проверим на пользователях в Фазе 4.
 8) **Новые фразы:** не больше 5 в день на все сессии, уже начатые сегодня вычитаются из лимита. Если повторений набралось 20, новых в этой сессии нет: сначала разбираем долг.
-9) **Повторное нажатие** ничего не меняет: у каждого задания есть номер попытки, и ответ на уже закрытую попытку отбрасывается.
+9) **Повторное нажатие** ничего не меняет: у каждого задания есть номер попытки, и ответ на уже закрытую попытку отбрасывается. Новое занятие продолжает нумерацию прошлого, поэтому ответ из прошлого занятия тоже отбрасывается.
 
 ---
 
@@ -578,14 +581,16 @@ interface PhraseProgressRepository {
     suspend fun save(progress: PhraseProgress)
 }
 
-@Singleton
-class ActiveSession @Inject constructor() {
+class ActiveSession {
     private val mutex = Mutex()
     private val session = MutableStateFlow<LearningSession?>(null)
 
     fun current(): LearningSession? = session.value // null — сессия не начата
 
-    suspend fun start(newSession: LearningSession) = mutex.withLock { session.value = newSession }
+    // Номера попыток продолжаются, чтобы ответ из прошлого занятия не приняли за текущий
+    suspend fun start(newSession: LearningSession) = mutex.withLock {
+        session.value = session.value?.let(newSession::startingAfter) ?: newSession
+    }
 
     // Второй вызов ждет первый и видит уже обновленную сессию. Возвращает null, если сессия не начата
     suspend fun <T : Any> change(action: suspend (LearningSession) -> Pair<LearningSession, T>): T? =
