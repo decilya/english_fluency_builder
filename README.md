@@ -206,6 +206,8 @@ class PhraseContexts(contexts: List<UsageContext>) {
     private val transfer = contexts.filter { it.answers is ContextAnswers.Transfer }
 
     init {
+        require(contexts.distinctBy { it.id }.size == contexts.size) { "Контексты повторяются" }
+        require(contexts.distinctBy { it.unitId }.size == 1) { "Контексты относятся не к одной фразе" }
         require(learning.size >= MIN_LEARNING) { "Нужно минимум $MIN_LEARNING учебных контекста" }
         require(transfer.isNotEmpty()) { "Нужен контекст для Переноса" }
     }
