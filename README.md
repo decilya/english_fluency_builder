@@ -83,6 +83,7 @@
 3) Кэш Gradle занимает несколько гигабайт. Если на системном диске мало места, до первой сборки задать переменную среды `GRADLE_USER_HOME`, например `F:\.gradle`, и перезапустить Android Studio.
 4) Сборка: `./gradlew assembleDebug`. Установка на подключенный телефон или эмулятор: `./gradlew installDebug`.
 5) Проверка перед коммитом: `./gradlew test detekt`. Она запускает тесты и ищет нарушения правил из [CLAUDE.md](CLAUDE.md), отчеты лежат в `build/reports/detekt` каждого модуля.
+6) После каждой отправки GitHub сам запускает то же самое и Android Lint: [checks.yml](.github/workflows/checks.yml). Запустить Lint у себя: `./gradlew lint`.
 
 | Модуль | Что внутри | От чего зависит |
 | :--- | :--- | :--- |
