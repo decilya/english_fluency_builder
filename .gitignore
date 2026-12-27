@@ -1,0 +1,15 @@
+# Сборка
+.gradle/
+.kotlin/
+build/
+
+# Настройки компьютера
+local.properties
+.idea/
+*.iml
+
+# Секреты и ключи подписи
+.env
+*.jks
+*.keystore
+keystore.properties

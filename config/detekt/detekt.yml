@@ -1,0 +1,73 @@
+# Дополняет стандартную конфигурацию detekt. Правила объяснены в CLAUDE.md
+
+complexity:
+  LongMethod:
+    allowedLines: 30
+  LargeClass:
+    allowedLines: 300
+  LongParameterList:
+    allowedFunctionParameters: 5
+    allowedConstructorParameters: 5
+    ignoreDataClasses: false
+    # Строки базы и JSON-модели повторяют чужую структуру
+    excludes: ['**/data/entity/**', '**/data/json/**']
+
+coroutines:
+  GlobalCoroutineUsage:
+    active: true
+  SuspendFunSwallowedCancellation:
+    active: true
+
+exceptions:
+  NotImplementedDeclaration:
+    active: true
+
+naming:
+  FunctionNaming:
+    ignoreAnnotated: ['Composable']
+
+potential-bugs:
+  ElseCaseInsteadOfExhaustiveWhen:
+    active: true
+  UnsafeCallOnNullableType:
+    excludes: []
+
+style:
+  ForbiddenComment:
+    comments:
+      - reason: 'Незаконченную работу записываем задачей в TASKS.md.'
+        value: 'TODO'
+      - reason: 'Незаконченную работу записываем задачей в TASKS.md.'
+        value: 'FIXME'
+  ForbiddenMethodCall:
+    active: true
+    excludes: ['**/test/**', '**/androidTest/**']
+    methods:
+      - reason: 'Вывод в консоль запрещен.'
+        value: 'kotlin.io.print'
+      - reason: 'Вывод в консоль запрещен.'
+        value: 'kotlin.io.println'
+      - reason: 'runBlocking разрешен только в main и тестах.'
+        value: 'kotlinx.coroutines.runBlocking'
+      - reason: 'Текущее время берем только из Clock.'
+        value: 'java.lang.System.currentTimeMillis'
+      - reason: 'Текущее время берем только из Clock.'
+        value: 'java.time.Instant.now()'
+      - reason: 'Текущее время берем только из Clock.'
+        value: 'java.time.LocalDate.now()'
+      - reason: 'Текущее время берем только из Clock.'
+        value: 'java.time.LocalDateTime.now()'
+      - reason: 'Текущее время берем только из Clock.'
+        value: 'java.time.ZonedDateTime.now()'
+  ForbiddenSuppress:
+    active: true
+    rules:
+      - 'LongMethod'
+      - 'LargeClass'
+      - 'LongParameterList'
+      - 'CyclomaticComplexMethod'
+      - 'TooManyFunctions'
+      - 'UnsafeCallOnNullableType'
+      - 'GlobalCoroutineUsage'
+      - 'InjectDispatcher'
+      - 'ForbiddenMethodCall'
