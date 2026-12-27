@@ -249,13 +249,13 @@ sealed interface LearningStage {
     data object Transfer : LearningStage                          // Перенос
     data class Learned(val transfer: PassedTransfer) : LearningStage
 
-    fun afterSuccess(task: LearningTask.Exercise, at: Instant): LearningStage = when (this) {
+    fun afterSuccess(type: TaskType, contextId: ContextId, at: Instant): LearningStage = when (this) {
         Introduction -> Practice(PracticeTask.RECONSTRUCTION)
-        is Practice -> when (this.task) {
+        is Practice -> when (task) {
             PracticeTask.RECONSTRUCTION -> Practice(PracticeTask.PRODUCTION)
             PracticeTask.PRODUCTION -> Transfer
         }
-        Transfer -> if (task.type == TaskType.TRANSFER) Learned(PassedTransfer(task.contextId, at)) else this
+        Transfer -> if (type == TaskType.TRANSFER) Learned(PassedTransfer(contextId, at)) else this
         is Learned -> this
     }
 }
@@ -298,7 +298,7 @@ class PhraseProgress private constructor(
         if (verdict == AnswerVerdict.NotAssessed) return this
 
         val nextStage = when (verdict) {
-            AnswerVerdict.Accepted -> stage.afterSuccess(task, now.toInstant())
+            AnswerVerdict.Accepted -> stage.afterSuccess(task.type, task.contextId, now.toInstant())
             AnswerVerdict.Rejected, AnswerVerdict.Forgotten, AnswerVerdict.NotAssessed -> stage
         }
         val rating = if (isFirstInSession) verdict.toRating() else null

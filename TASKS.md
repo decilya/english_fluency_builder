@@ -159,7 +159,7 @@
 
 ### Блок 4. Домен: обучение и сценарии (Фаза 1)
 
-- [ ] **4.1. Этапы.** `TaskType`, `LearningStage`, `PassedTransfer` и переходы между этапами.
+- [x] **4.1. Этапы.** `TaskType`, `LearningStage`, `PassedTransfer` и переходы между этапами.
   - Зависит: 3.1
   - Готово: на этап `Learned` нельзя попасть без пройденного Переноса.
 - [ ] **4.2. Проверка ответа.** `UserResponse`, `AnswerVerdict`, `AnswerChecker`.
