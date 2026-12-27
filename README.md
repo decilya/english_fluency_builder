@@ -153,21 +153,35 @@ sealed interface ContextAnswers {
     ) : ContextAnswers {
         init {
             require(wrongOptions.size in WRONG_OPTIONS_COUNT) { "Нужно 2 или 3 неверных варианта" }
+            require(wrongOptions.none { it.normalized().value.isEmpty() }) { "Неверный вариант не может быть пустым" }
             require(wrongOptions.none { accepted.accepts(it) }) { "Неверный вариант совпал с допустимым ответом" }
             require(wrongOptions.distinctBy { it.normalized() }.size == wrongOptions.size) { "Неверные варианты повторяются" }
-            require(primaryWords().distinct().size > 1) { "Для Сборки нужны хотя бы два разных слова" }
+            require(ordersOf(primaryWords()).any { !isAcceptedOrder(it) }) { "Для Сборки нужен хотя бы один неверный порядок слов" }
         }
 
         fun shuffledOptions(random: Random): List<AnswerText> = (wrongOptions + accepted.primary).shuffled(random)
 
-        // Готовый порядок слов был бы подсказкой, поэтому его не показываем
+        // Верный порядок слов был бы подсказкой, поэтому его не показываем. Верных порядков бывает несколько:
+        // turn off the TV и turn the TV off
         fun shuffledWords(random: Random): List<AnswerText> {
             val words = primaryWords()
-            return generateSequence { words.shuffled(random) }.first { it != words }
+            return generateSequence { words.shuffled(random) }.first { !isAcceptedOrder(it) }
         }
 
         private fun primaryWords(): List<AnswerText> =
             accepted.primary.value.trim().split(WHITESPACE).map(::AnswerText)
+
+        // Последовательность ленивая: проверка останавливается на первом неверном порядке
+        private fun ordersOf(words: List<AnswerText>): Sequence<List<AnswerText>> {
+            if (words.size <= 1) return sequenceOf(words)
+            return words.indices.asSequence().flatMap { first ->
+                val others = words.filterIndexed { index, _ -> index != first }
+                ordersOf(others).map { listOf(words[first]) + it }
+            }
+        }
+
+        private fun isAcceptedOrder(words: List<AnswerText>): Boolean =
+            accepted.accepts(AnswerText(words.joinToString(" ") { it.value }))
 
         private companion object {
             val WRONG_OPTIONS_COUNT = 2..3
