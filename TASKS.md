@@ -162,7 +162,7 @@
 - [x] **4.1. Этапы.** `TaskType`, `LearningStage`, `PassedTransfer` и переходы между этапами.
   - Зависит: 3.1
   - Готово: на этап `Learned` нельзя попасть без пройденного Переноса.
-- [ ] **4.2. Проверка ответа.** `UserResponse`, `AnswerVerdict`, `AnswerChecker`.
+- [x] **4.2. Проверка ответа.** `UserResponse`, `AnswerVerdict`, `AnswerChecker`.
   - Зависит: 2.2, 3.2
   - Готово: проходят все примеры из таблицы README, низкая уверенность не дает оценки.
 - [ ] **4.3. Задание.** `LearningTask`, `AnswerFormat` и выбор формата по типу задания.
